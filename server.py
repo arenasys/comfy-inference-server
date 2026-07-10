@@ -170,17 +170,17 @@ class Inference(threading.Thread):
                 convert_all_paths(request)
 
                 if request["type"] == "txt2img":
-                    print(request["data"])
+                    #print(request["data"])
                     self.wrapper.reset()
                     self.wrapper.set(**request["data"])
                     self.wrapper.txt2img()
                 elif request["type"] == "img2img":
-                    print({k:v for k,v in request["data"].items() if k not in {"image", "mask"}})
+                    #print({k:v for k,v in request["data"].items() if k not in {"image", "mask"}})
                     self.wrapper.reset()
                     self.wrapper.set(**request["data"])
                     self.wrapper.img2img()
                 elif request["type"] == "upscale":
-                    print({k:v for k,v in request["data"].items() if k not in {"image", "mask"}})
+                    #print({k:v for k,v in request["data"].items() if k not in {"image", "mask"}})
                     self.wrapper.set(**request["data"])
                     self.wrapper.upscale()
                 elif request["type"] == "options":
