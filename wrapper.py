@@ -4,6 +4,7 @@ import io
 import random
 import time
 import math
+import shutil
 
 import PIL.Image
 import PIL.ImageOps
@@ -985,6 +986,38 @@ class GenerationParameters():
 
         self.on_complete(pil_images, metadata)
         comfy.model_management.soft_empty_cache()
+
+    def manage(self):
+        if self.operation != "modify":
+            return
+
+        def model_file_path(relative_path):
+            if not isinstance(relative_path, str) or not relative_path:
+                return ""
+
+            relative_path = relative_path.replace("\\", os.path.sep)
+            if os.path.isabs(relative_path):
+                return ""
+
+            path = os.path.abspath(os.path.join(self.model_path, relative_path))
+            if os.path.commonpath((self.model_path, path)) != self.model_path:
+                return ""
+            return path
+
+        old_file = model_file_path(self.old_file)
+
+        if not old_file or not os.path.isfile(old_file):
+            raise RuntimeError(f"File '{old_file}' does not exist.")
+
+        if not self.new_file:
+            os.remove(old_file)
+        else:
+            new_file = model_file_path(self.new_file)
+            if old_file != new_file:
+                os.makedirs(os.path.dirname(new_file), exist_ok=True)
+                shutil.move(old_file, new_file)
+
+        self.options()
 
     def options(self):
         data = {}
