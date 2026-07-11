@@ -12,11 +12,11 @@ import PIL.ImageFilter
 import torch
 import torchvision.transforms as transforms
 import torchvision.transforms.functional
+import lark
 
 import folder_paths
 from folder_paths import folder_names_and_paths
 import comfy
-import prompts as _prompts
 import comfy.sd
 import comfy.sample
 import comfy.samplers
@@ -27,6 +27,19 @@ import latent_preview
 latent_preview.set_preview_method("latent2rgb")
 
 STATIC = ["model_path", "callback", "device_names", "temporary", "device", "_loaded"]
+
+prompt_grammar = lark.Lark(r"""
+!start: (prompt | /[\[\]:]/+)*
+prompt: (scheduled | lora | plain | WHITESPACE)*
+scheduled: "[" [prompt ":"] prompt ":" [_WHITESPACE] step_specifier [_WHITESPACE]"]"
+step_specifier: NUMBER
+lora: "<" "lora" ":" filename [ ":" [_WHITESPACE] NUMBER [_WHITESPACE] ] ">"
+WHITESPACE: /\s+/
+_WHITESPACE: /\s+/
+plain: /[^\\\[\]<>:|]+/
+filename: /[^<>:|\\]+/
+%import common.SIGNED_NUMBER -> NUMBER
+""")
 
 def format_float(x):
     return f"{x:.4f}".rstrip('0').rstrip('.')
@@ -300,16 +313,86 @@ class GenerationParameters():
                 f"Failed to load a VAE from '{model_name(self.checkpoint if checkpoint else self.vae)}'."
             )
 
-    @staticmethod
-    def _encode_prompt(clip, text):
-        tokens = clip.tokenize(text)
-        return clip.encode_from_tokens_scheduled(tokens)
+    def _collect_loras(self, node, out):
+        if isinstance(node, lark.Tree):
+            if node.data == "lora":
+                name = str(node.children[0].children[0])
+                strength = 1.0
+                if len(node.children) > 1 and node.children[1] is not None:
+                    strength = float(node.children[1])
+                out.append((name, strength))
+            else:
+                for child in node.children:
+                    self._collect_loras(child, out)
 
-    @staticmethod
-    def _encode_prompt_scheduled(clip, text, steps):
+    def _parse_prompt_node(self, node, step, total):
+        def _is_triggered(specifier, step, total):
+            specifier = float(specifier)
+            if specifier < 1.0:
+                return specifier < (step + 1) / total
+            return specifier < (step + 1)
+            
+        if isinstance(node, lark.Token):
+            return str(node)
+        if not isinstance(node, lark.Tree):
+            return str(node)
+
+        if node.data == "lora":
+            return ""
+
+        if node.data == "scheduled":
+            if len(node.children) == 3:
+                prompt_a = node.children[0]
+                prompt_b = node.children[1]
+            else:
+                prompt_a = None
+                prompt_b = node.children[0]
+            specifier = node.children[-1].children[0]
+            active = prompt_b if _is_triggered(specifier, step, total) else prompt_a
+            return self._parse_prompt_node(active, step, total) if active is not None else ""
+
+        return "".join(self._parse_prompt_node(child, step, total) for child in node.children)
+
+    def _parse_prompt(self, prompt, steps):
+        if not prompt or not prompt.strip():
+            return ([{"prompt": "", "start_percent": 0.0, "end_percent": 1.0}], [])
+
+        tree = prompt_grammar.parse(prompt)
+
+        loras_raw = []
+        self._collect_loras(tree, loras_raw)
+        seen = set()
+        loras = []
+        for name, strength in loras_raw:
+            if name not in seen:
+                seen.add(name)
+                loras.append((name, strength))
+
+        schedule = []
+        segment_start = 0
+        segment_text = self._parse_prompt_node(tree, 0, steps).strip()
+        for step in range(1, steps):
+            text = self._parse_prompt_node(tree, step, steps).strip()
+            if text != segment_text:
+                schedule.append({
+                    "prompt": segment_text,
+                    "start_percent": segment_start / steps,
+                    "end_percent": step / steps,
+                })
+                segment_start = step
+                segment_text = text
+        schedule.append({
+            "prompt": segment_text,
+            "start_percent": segment_start / steps,
+            "end_percent": 1.0,
+        })
+
+        return schedule, loras
+
+    def _encode_prompt_scheduled(self, clip, text, steps):
         """Parse prompt scheduling syntax and return a ComfyUI conditioning list
         with start_percent/end_percent set on each segment, plus the LoRA list."""
-        schedule, loras = _prompts.parse_prompt(text, steps)
+        schedule, loras = self._parse_prompt(text, steps)
 
         if len(schedule) == 1 and schedule[0]["start_percent"] == 0.0:
             # No scheduling — fast path, single encode.

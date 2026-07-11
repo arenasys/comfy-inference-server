@@ -1,18 +1,20 @@
 import threading
 import traceback
 import queue
+import re
+import requests
 import os
 import torch
 import sys
 import datetime
 import argparse
+import time
+import random
+import tqdm
 
-import threading
-import queue
 import websockets.exceptions
 import websockets.sync.server
 from bson import encode as bson_encode, decode as bson_decode
-import time
 
 import secrets
 from cryptography.hazmat.primitives import hashes
@@ -20,7 +22,6 @@ from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.exceptions import InvalidTag
 
-import random
 
 DEFAULT_PASSWORD = "qDiffusion"
 FRAGMENT_SIZE = 1048576
@@ -83,6 +84,53 @@ def convert_all_paths(j):
             if type(v) == list or type(v) == dict:
                 convert_all_paths(j[k])
 
+def _download(url, path, progress_callback=None, started_callback=None, headers={}):
+    if os.path.isdir(path):
+        filename = None
+        folder = path
+    else:
+        filename = path
+        folder = os.path.dirname(path)
+        os.makedirs(folder, exist_ok=True)
+
+    resp = requests.get(url, stream=True, timeout=10, headers=headers, allow_redirects=True)
+    total = int(resp.headers.get('content-length', 0))
+
+    content_length = resp.headers.get("content-length", 0)
+    if not content_length:
+        raise RuntimeError(f"response is empty")
+
+    content_type = resp.headers.get("content-type", "unknown")
+    content_disposition = resp.headers.get("content-disposition", "")
+
+    if not content_type in {"application/zip", "binary/octet-stream", "application/octet-stream", "multipart/form-data"}:
+        if not (content_type == "unknown" and "attachment" in content_disposition):
+            raise RuntimeError(f"URL has no file content, found '{content_type}' instead. Check your keys.")
+
+    if not filename:
+        if content_disposition:
+            filename = re.findall("filename=\"(.+)\";?", content_disposition)[0]
+        else:
+            filename = url.rsplit("/",-1)[-1]
+        filename = os.path.join(folder, filename)
+
+    if started_callback:
+        started_callback(filename, resp)
+
+    desc = filename.rsplit(os.path.sep)[-1]
+
+    last = None
+    with open(filename+".tmp", 'wb') as file, tqdm.tqdm(desc=desc, total=total, unit='iB', unit_scale=True, unit_divisor=1024) as bar:
+        for data in resp.iter_content(chunk_size=1024):
+            size = file.write(data)
+            bar.update(size)
+            if not last or time.time() - last > 0.5:
+                last = time.time()
+                if progress_callback:
+                    progress_callback(bar.format_dict)
+
+    os.rename(filename+".tmp", filename)
+
 def do_download(request, folder, id, callback):
     type = request["type"]
     url = request["url"]
@@ -116,7 +164,7 @@ def do_download(request, folder, id, callback):
             started(callback, filename, id)
         
         try:
-            utils.download(url, folder, progress_callback, started_callback, headers)
+            _download(url, folder, progress_callback, started_callback, headers)
             success(callback, id)
         except Exception as e:
             trace = log_traceback("DOWNLOAD")
