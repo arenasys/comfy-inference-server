@@ -238,6 +238,10 @@ class Inference(threading.Thread):
                     self.wrapper.reset()
                     self.wrapper.set(**request["data"])
                     self.wrapper.manage()
+                elif request["type"] == "metadata":
+                    self.wrapper.reset()
+                    self.wrapper.set(**request["data"])
+                    self.wrapper.metadata()
                 elif request["type"] == "download":
                     do_download(request["data"], self.wrapper.model_path, self.current, self.got_response)
                 elif request["type"] == "chunk":

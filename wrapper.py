@@ -15,6 +15,7 @@ import torch
 import torchvision.transforms as transforms
 import torchvision.transforms.functional
 import lark
+import safetensors
 
 import folder_paths
 from folder_paths import folder_names_and_paths
@@ -988,8 +989,38 @@ class GenerationParameters():
         self.on_complete(pil_images, metadata)
         comfy.model_management.soft_empty_cache()
 
+    def _model_file_path(self, relative_path):
+        if not isinstance(relative_path, str) or not relative_path:
+            return ""
+
+        relative_path = relative_path.replace("\\", os.path.sep)
+        if os.path.isabs(relative_path):
+            return ""
+
+        path = os.path.abspath(os.path.join(self.model_path, relative_path))
+        if os.path.commonpath((self.model_path, path)) != self.model_path:
+            return ""
+        return path
+
+    def metadata(self):
+        self.set_status("Inspecting")
+
+        model = self.model
+        file = self._model_file_path(model)
+        if not file:
+            raise RuntimeError(f"Model '{model}' does not exist.")
+
+        metadata = {}
+        with safetensors.safe_open(file, framework="pt", device="cpu") as f:
+            metadata = f.metadata() or {}
+
+        if self.callback:
+            if not self.callback({"type": "metadata", "data": {"model": model, "metadata": metadata}}):
+                raise AbortError("Aborted")
+
     def manage(self):
         if self.operation == "unload":
+            self.set_status("Unloading")
             self._loaded.clear()
             comfy.model_management.unload_all_models()
             gc.collect()
@@ -999,38 +1030,24 @@ class GenerationParameters():
                     with torch.cuda.device(device_index):
                         torch.cuda.empty_cache()
                         torch.cuda.ipc_collect()
-            return
+        elif self.operation == "modify":
+            old_file = self._model_file_path(self.old_file)
 
-        if self.operation != "modify":
-            return
+            if not old_file or not os.path.isfile(old_file):
+                self.set_status("Modifying")
+                raise RuntimeError(f"File '{old_file}' does not exist.")
 
-        def model_file_path(relative_path):
-            if not isinstance(relative_path, str) or not relative_path:
-                return ""
+            if not self.new_file:
+                self.set_status("Deleting")
+                os.remove(old_file)
+            else:
+                self.set_status("Moving")
+                new_file = self._model_file_path(self.new_file)
+                if old_file != new_file:
+                    os.makedirs(os.path.dirname(new_file), exist_ok=True)
+                    shutil.move(old_file, new_file)
 
-            relative_path = relative_path.replace("\\", os.path.sep)
-            if os.path.isabs(relative_path):
-                return ""
-
-            path = os.path.abspath(os.path.join(self.model_path, relative_path))
-            if os.path.commonpath((self.model_path, path)) != self.model_path:
-                return ""
-            return path
-
-        old_file = model_file_path(self.old_file)
-
-        if not old_file or not os.path.isfile(old_file):
-            raise RuntimeError(f"File '{old_file}' does not exist.")
-
-        if not self.new_file:
-            os.remove(old_file)
-        else:
-            new_file = model_file_path(self.new_file)
-            if old_file != new_file:
-                os.makedirs(os.path.dirname(new_file), exist_ok=True)
-                shutil.move(old_file, new_file)
-
-        self.options()
+            self.options()
 
     def options(self):
         data = {}
