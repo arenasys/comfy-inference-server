@@ -1,6 +1,7 @@
 import os
 import sys
 import io
+import gc
 import random
 import time
 import math
@@ -988,6 +989,18 @@ class GenerationParameters():
         comfy.model_management.soft_empty_cache()
 
     def manage(self):
+        if self.operation == "unload":
+            self._loaded.clear()
+            comfy.model_management.unload_all_models()
+            gc.collect()
+
+            if torch.cuda.is_available():
+                for device_index in range(torch.cuda.device_count()):
+                    with torch.cuda.device(device_index):
+                        torch.cuda.empty_cache()
+                        torch.cuda.ipc_collect()
+            return
+
         if self.operation != "modify":
             return
 
